@@ -290,10 +290,44 @@ integration("real browser and encoder regressions", () => {
     // Animation bit (0x02) and Alpha bit (0x10) set in VP8X flags byte (offset 20).
     expect(webpBytes[20] & 0x12).toBe(0x12);
     expect(await readFile(webpParallel)).toEqual(webpBytes);
-    // Decode animated WebP with FFmpeg's webp_anim decoder to verify every frame is valid and animated.
-    const webpRgba = (await run("ffmpeg", ["-v", "error", "-i", webpSingle, "-f", "rawvideo", "-pix_fmt", "rgba", "-"], { encoding: "buffer" })).stdout;
-    expect(webpRgba.length).toBe(5 * frameSize);
-    expect(webpRgba[3]).toBe(0);
-    expect(webpRgba.subarray(0, frameSize)).not.toEqual(webpRgba.subarray(4 * frameSize, 5 * frameSize));
+    // Decode animated WebP via Chromium's WebCodecs ImageDecoder on localhost (SecureContext), works across all FFmpeg versions.
+    const { server, url } = await startServer(root, { mode: "render" });
+    const browser = await launchBrowser();
+    try {
+      const page = await browser.newPage();
+      await page.goto(url);
+      const decoded = await page.evaluate(async (base64) => {
+        const bin = atob(base64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        const decoder = new ImageDecoder({ data: bytes, type: "image/webp" });
+        await decoder.tracks.ready;
+        const frameCount = decoder.tracks.selectedTrack!.frameCount;
+        const readFrame = async (frameIndex: number) => {
+          const { image } = await decoder.decode({ frameIndex });
+          try {
+            const canvas = new OffscreenCanvas(image.displayWidth, image.displayHeight);
+            const ctx = canvas.getContext("2d")!;
+            ctx.drawImage(image, 0, 0);
+            const data = ctx.getImageData(0, 0, image.displayWidth, image.displayHeight).data;
+            return { width: image.displayWidth, height: image.displayHeight, cornerAlpha: data[3], pixels: Array.from(data) };
+          } finally {
+            image.close();
+          }
+        };
+        const first = await readFrame(0);
+        const last = await readFrame(frameCount - 1);
+        decoder.close();
+        return { frameCount, first, last };
+      }, webpBytes.toString("base64"));
+      expect(decoded.frameCount).toBe(5);
+      expect(decoded.first.width).toBe(65);
+      expect(decoded.first.height).toBe(45);
+      expect(decoded.first.cornerAlpha).toBe(0);
+      expect(decoded.first.pixels).not.toEqual(decoded.last.pixels);
+    } finally {
+      await browser.close();
+      await server.close();
+    }
   }, 60_000);
 });

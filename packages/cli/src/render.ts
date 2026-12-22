@@ -460,7 +460,8 @@ export async function renderVideo(projectDir: string, opts: RenderOptions): Prom
           const pattern = path.join(framesDir!, "frame-%06d.png");
           await runFfmpeg([
             "-framerate", String(meta.fps), "-i", pattern,
-            "-c:v", "libwebp_anim", "-lossless", "0", "-quality", String(quality),
+            "-c:v", "libwebp_anim", "-pix_fmt", meta.transparent ? "yuva420p" : "yuv420p",
+            "-lossless", "0", "-quality", String(quality),
             "-compression_level", "4", "-loop", String(loop), "-an",
             opts.output,
           ]);
