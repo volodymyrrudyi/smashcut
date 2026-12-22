@@ -23,7 +23,7 @@ export const tickSound = (volume = 0.25) =>
     0.03,
     (out, sr) => {
       const random = rng(5);
-      const n = Math.ceil(0.03 * sr);
+      const n = Math.min(out[0].length, Math.ceil(0.03 * sr));
       for (let i = 0; i < n; i++) {
         const t = i / sr;
         const v = Math.sin(2 * Math.PI * 2400 * t) * Math.exp(-t / 0.005) + (random() * 2 - 1) * 0.3 * Math.exp(-t / 0.002);
@@ -50,13 +50,13 @@ export const swooshSound = (length = 0.8, volume = 0.22) =>
   spaced(
     length,
     (out, sr) => {
-      const n = Math.ceil(length * sr);
+      const n = Math.min(out[0].length, Math.ceil(length * sr));
       const random = rng(13);
       const noise = new Float32Array(n);
       for (let i = 0; i < n; i++) noise[i] = random() * 2 - 1;
-      biquad(noise, sr, "bandpass", (i) => 500 + 2600 * Math.sin((Math.PI * i) / n) ** 2, 0.7);
+      biquad(noise, sr, "bandpass", (i) => 500 + 2600 * Math.sin((Math.PI * i) / Math.max(1, n)) ** 2, 0.7);
       for (let i = 0; i < n; i++) {
-        const p = i / n;
+        const p = i / Math.max(1, n);
         const v = noise[i] * Math.sin(Math.PI * p) ** 1.5 * volume * 2.5;
         out[0][i] += v * (1 - 0.7 * p);
         out[1][i] += v * (0.3 + 0.7 * p);
@@ -70,14 +70,14 @@ export const riserSound = (length = 1.2, volume = 0.18) =>
   spaced(
     length,
     (out, sr) => {
-      const n = Math.ceil(length * sr);
+      const n = Math.min(out[0].length, Math.ceil(length * sr));
       const random = rng(17);
       const noise = new Float32Array(n);
       for (let i = 0; i < n; i++) noise[i] = random() * 2 - 1;
-      biquad(noise, sr, "highpass", (i) => 300 * Math.pow(25, i / n), 0.8);
+      biquad(noise, sr, "highpass", (i) => 300 * Math.pow(25, i / Math.max(1, n)), 0.8);
       let phase = 0;
       for (let i = 0; i < n; i++) {
-        const p = i / n;
+        const p = i / Math.max(1, n);
         const swell = p * p;
         const tone = Math.sin(phase) * 0.35;
         phase += (2 * Math.PI * (220 * Math.pow(4, p))) / sr;

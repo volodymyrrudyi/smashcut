@@ -97,8 +97,8 @@ function packageJson(name: string): string {
     devDependencies: {
       "@smashcut/core": `^${VERSION}`,
       "@smashcut/runtime": `^${VERSION}`,
-      "@types/react": "^19.0.0",
-      "@types/react-dom": "^19.0.0",
+      "@types/react": "^19.3.0",
+      "@types/react-dom": "^19.3.0",
       smashcut: `^${VERSION}`,
     },
   };
@@ -140,7 +140,7 @@ export async function initProject(dir: string): Promise<string[]> {
   }
   const name = path.basename(root);
   const files: Record<string, string> = {
-    "timeline.ts": TIMELINE.replace("__NAME__", name).replace("__SEED__", String(1 + Math.floor(Math.random() * 9999))),
+    "timeline.ts": TIMELINE.replace('"__NAME__"', () => JSON.stringify(name)).replace("__SEED__", () => String(1 + Math.floor(Math.random() * 9999))),
     "lib/Title.tsx": TITLE,
     "assets/.gitkeep": "",
     ".gitignore": GITIGNORE,

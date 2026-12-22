@@ -1,9 +1,9 @@
-import { createReadStream, existsSync } from "node:fs";
+import { createReadStream, existsSync, realpathSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
 import { createServer, type Plugin, type ViteDevServer } from "vite";
-import { MAX_FPS, MEDIA_SAMPLE_RATE, MediaCache } from "./media";
+import { MAX_FPS, MEDIA_SAMPLE_RATE, MediaCache, MediaNotFoundError, MediaPathError } from "./media";
 import { aliases } from "./paths";
 import { loadEnv } from "./voice/provider";
 import { generateMissing, readTakes, VOICE_DIR } from "./voice/takes";
@@ -35,7 +35,31 @@ const HTML = `<!doctype html>
 function sendFile(res: ServerResponse, file: string, type: string) {
   res.setHeader("Content-Type", type);
   res.setHeader("Cache-Control", "no-cache");
-  createReadStream(file).pipe(res);
+  const stream = createReadStream(file);
+  stream.on("error", () => {
+    if (!res.headersSent) {
+      res.statusCode = 404;
+      res.setHeader("Content-Type", "text/plain");
+      res.end("File not found");
+    } else {
+      res.destroy();
+    }
+  });
+  res.on("close", () => stream.destroy());
+  stream.pipe(res);
+}
+
+/** Read a UTF-8 request body up to `maxBytes` bytes, or return null if the payload exceeds the limit. */
+async function readBody(req: IncomingMessage, maxBytes: number): Promise<string | null> {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of req) {
+    const buf = typeof chunk === "string" ? Buffer.from(chunk) : (chunk as Buffer);
+    total += buf.byteLength;
+    if (total > maxBytes) return null;
+    chunks.push(buf);
+  }
+  return Buffer.concat(chunks, total).toString("utf8");
 }
 
 /**
@@ -91,7 +115,7 @@ async function serveMedia(media: MediaCache, url: URL, req: IncomingMessage, res
         res.end();
     }
   } catch (err) {
-    res.statusCode = 500;
+    res.statusCode = err instanceof MediaPathError ? 400 : err instanceof MediaNotFoundError ? 404 : 500;
     res.setHeader("Content-Type", "text/plain");
     res.end(err instanceof Error ? err.message : String(err));
   }
@@ -99,14 +123,30 @@ async function serveMedia(media: MediaCache, url: URL, req: IncomingMessage, res
 
 /**
  * Requests another site makes the browser send to localhost are refused: these endpoints write to disk (and
- * generating voiceovers costs money). That covers cross-site fetches, and DNS rebinding, where another site's name
- * resolves to this machine and so looks same-origin: its Host header isn't a local name.
+ * generating voiceovers costs money). That covers cross-site fetches, cross-origin requests (via Origin), and
+ * DNS rebinding, where another site's name resolves to this machine and so looks same-origin: its Host header
+ * isn't a local name.
  */
 export function crossSite(req: IncomingMessage): boolean {
   const site = req.headers["sec-fetch-site"];
   if (site !== undefined && site !== "same-origin" && site !== "none") return true;
-  const host = (req.headers.host ?? "").replace(/:\d+$/, "").replace(/^\[|\]$/g, "").toLowerCase();
-  return !(host === "localhost" || host.endsWith(".localhost") || host === "::1" || /^127(\.\d{1,3}){3}$/.test(host));
+  const rawHost = (req.headers.host ?? "").toLowerCase();
+  const host = rawHost.replace(/:\d+$/, "").replace(/^\[|\]$/g, "");
+  if (!(host === "localhost" || host.endsWith(".localhost") || host === "::1" || /^127(\.\d{1,3}){3}$/.test(host))) {
+    return true;
+  }
+  const origin = req.headers.origin;
+  if (origin !== undefined) {
+    try {
+      const parsed = new URL(origin);
+      if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || parsed.host.toLowerCase() !== rawHost) {
+        return true;
+      }
+    } catch {
+      return true;
+    }
+  }
+  return false;
 }
 
 const MAX_NOTES_BYTES = 1_000_000;
@@ -119,25 +159,32 @@ async function serveNotes(root: string, req: IncomingMessage, res: ServerRespons
   const file = path.join(root, ".smashcut", "notes.json");
   res.setHeader("Content-Type", "application/json");
   if (req.method === "PUT") {
-    let body = "";
-    for await (const chunk of req) {
-      body += chunk;
-      if (body.length > MAX_NOTES_BYTES) {
-        res.statusCode = 413;
-        res.end("{}");
-        return;
-      }
+    if (!req.headers["content-type"]?.startsWith("application/json")) {
+      res.statusCode = 415;
+      res.end("{}");
+      return;
+    }
+    const body = await readBody(req, MAX_NOTES_BYTES);
+    if (body === null) {
+      res.statusCode = 413;
+      res.end("{}");
+      return;
     }
     try {
       const notes = JSON.parse(body);
       if (!Array.isArray(notes)) throw new Error("notes must be an array");
       await mkdir(path.dirname(file), { recursive: true });
       await writeFile(file, JSON.stringify(notes, null, 2) + "\n");
-      res.end(JSON.stringify({ saved: notes.length, file }));
+      res.end(JSON.stringify({ saved: notes.length }));
     } catch (err) {
       res.statusCode = 400;
       res.end(JSON.stringify({ error: err instanceof Error ? err.message : String(err) }));
     }
+    return;
+  }
+  if (req.method !== "GET") {
+    res.statusCode = 405;
+    res.end("{}");
     return;
   }
   res.end(existsSync(file) ? await readFile(file, "utf8") : "[]");
@@ -162,20 +209,23 @@ async function serveVoiceGenerate(root: string, req: IncomingMessage, res: Serve
     res.end("{}");
     return;
   }
-  let body = "";
-  for await (const chunk of req) {
-    body += chunk;
-    if (body.length > MAX_VOICE_BYTES) {
-      res.statusCode = 413;
-      res.end("{}");
-      return;
-    }
+  const body = await readBody(req, MAX_VOICE_BYTES);
+  if (body === null) {
+    res.statusCode = 413;
+    res.end("{}");
+    return;
   }
   try {
     const { requests } = JSON.parse(body) as { requests: VoiceRequest[] };
     if (!Array.isArray(requests)) throw new Error("requests must be an array");
     const valid = (r: VoiceRequest) =>
-      r && typeof r.provider === "string" && typeof r.voice === "string" && typeof r.text === "string" && r.text.length <= MAX_LINE_CHARS;
+      r &&
+      typeof r.provider === "string" &&
+      typeof r.voice === "string" &&
+      typeof r.text === "string" &&
+      r.text.length <= MAX_LINE_CHARS &&
+      (r.model === undefined || (typeof r.model === "string" && r.model.length <= 200)) &&
+      (r.settings === undefined || (typeof r.settings === "object" && r.settings !== null && !Array.isArray(r.settings) && Object.keys(r.settings).length <= 32));
     if (requests.length > MAX_LINES || !requests.every(valid)) {
       throw new Error(`requests must be at most ${MAX_LINES} lines of { provider, voice, text } up to ${MAX_LINE_CHARS} characters`);
     }
@@ -279,15 +329,18 @@ export async function startServer(
   projectDir: string,
   opts: ServerOptions,
 ): Promise<{ server: ViteDevServer; url: string; media: MediaCache; root: string; refreshVoices: () => void }> {
-  const root = path.resolve(projectDir);
-  if (!existsSync(path.join(root, "timeline.ts"))) {
-    throw new Error(`No timeline.ts found in ${root}`);
+  const resolvedRoot = path.resolve(projectDir);
+  if (!existsSync(path.join(resolvedRoot, "timeline.ts"))) {
+    throw new Error(`No timeline.ts found in ${resolvedRoot}`);
   }
+  // Resolve symlinks (such as macOS /var -> /private/var) so Vite's root and fs.allow match real request paths.
+  const root = realpathSync(resolvedRoot);
   // API keys for voiceover providers can live in the video folder's .env.
   loadEnv(root);
   const render = opts.mode === "render";
   const media = new MediaCache(root);
   const alias = aliases(root);
+  const allow = [...new Set([root, resolvedRoot, ...Object.values(alias).flatMap((d) => (existsSync(d) ? [d, realpathSync(d)] : [d]))])];
   const server = await createServer({
     configFile: false,
     root,
@@ -314,12 +367,13 @@ export async function startServer(
       exclude: Object.keys(alias).filter((name) => name.startsWith("@smashcut/")),
     },
     server: {
+      host: "localhost",
       port: opts.port ?? (render ? 0 : 3210),
       strictPort: false,
       hmr: !render,
       // The footage cache writes thousands of frames; don't watch it.
       watch: render ? null : { ignored: ["**/.smashcut/**", "**/out/**"] },
-      fs: { allow: [root, ...Object.values(alias)] },
+      fs: { allow },
     },
   });
   try {

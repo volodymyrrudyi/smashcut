@@ -1,13 +1,12 @@
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { alignmentToWords, matchVoice, noVoiceMessage } from "./elevenlabs";
-import { writeFile } from "node:fs/promises";
 import type { IncomingMessage } from "node:http";
 import { crossSite } from "../server";
-import { loadEnv, parseEnv, PROVIDERS, type VoiceProvider } from "./provider";
-import { generateMissing, readTakes, removeTakeFiles, takeName, unusedTakeFiles } from "./takes";
+import { getProvider, loadEnv, parseEnv, PROVIDERS, type VoiceProvider } from "./provider";
+import { generateMissing, generateTake, readTakes, removeTakeFiles, takeName, unusedTakeFiles } from "./takes";
 
 describe("alignmentToWords", () => {
   it("groups characters into words with their first start and last end", () => {
@@ -138,6 +137,49 @@ describe("generating takes", () => {
     await removeTakeFiles(root, unused);
     expect((await readdir(path.join(root, "voiceovers"))).every((f) => f.startsWith("keep-"))).toBe(true);
   });
+
+  it("ignores take JSON files whose audio field traverses outside voiceovers/", async () => {
+    await writeFile(path.join(root, ".env"), "ELEVENLABS_API_KEY=secret\n");
+    await mkdir(path.join(root, "voiceovers"), { recursive: true });
+    await writeFile(
+      path.join(root, "voiceovers", "evil.json"),
+      JSON.stringify({ provider: "fake", voice: "v", text: "evil", audio: "../.env", duration: 1, words: [] }),
+    );
+    expect(await readTakes(root)).toEqual([]);
+    expect(await unusedTakeFiles(root, [])).toEqual(["evil.json"]);
+  });
+
+  it("keeps a shared generateTake alive when only one concurrent caller aborts", async () => {
+    let finish: () => void = () => {};
+    let aborted = false;
+    PROVIDERS.fake.synthesize = async (request, _key, signal) => {
+      signal?.addEventListener("abort", () => { aborted = true; });
+      await new Promise<void>((resolve) => { finish = resolve; });
+      return {
+        audio: Buffer.from(`audio for ${request.text}`),
+        format: "mp3",
+        words: [{ text: request.text, start: 0, end: 0.4 }],
+        used: { model: "fake-1" },
+      };
+    };
+    const c1 = new AbortController();
+    const c2 = new AbortController();
+    const p1 = generateTake(root, req("shared"), PROVIDERS.fake, c1.signal);
+    const p2 = generateTake(root, req("shared"), PROVIDERS.fake, c2.signal);
+    c1.abort(new Error("caller 1 left"));
+    await expect(p1).rejects.toThrow("caller 1 left");
+    expect(aborted).toBe(false);
+    finish();
+    expect((await p2).text).toBe("shared");
+  });
+});
+
+describe("getProvider", () => {
+  it("rejects prototype keys such as constructor and toString", () => {
+    expect(() => getProvider("constructor")).toThrow("Unknown voice provider");
+    expect(() => getProvider("toString")).toThrow("Unknown voice provider");
+    expect(() => getProvider("__proto__")).toThrow("Unknown voice provider");
+  });
 });
 
 describe("loadEnv", () => {
@@ -161,11 +203,14 @@ describe("loadEnv", () => {
 
 describe("crossSite", () => {
   const req = (headers: Record<string, string>) => ({ headers }) as unknown as IncomingMessage;
-  it("allows the local page and refuses other sites and rebound host names", () => {
-    expect(crossSite(req({ host: "localhost:3210", "sec-fetch-site": "same-origin" }))).toBe(false);
+  it("allows the local page and refuses other sites, mismatched origins and rebound host names", () => {
+    expect(crossSite(req({ host: "localhost:3210", "sec-fetch-site": "same-origin", origin: "http://localhost:3210" }))).toBe(false);
     expect(crossSite(req({ host: "127.0.0.1:3210" }))).toBe(false);
     expect(crossSite(req({ host: "[::1]:3210" }))).toBe(false);
     expect(crossSite(req({ host: "localhost:3210", "sec-fetch-site": "cross-site" }))).toBe(true);
+    expect(crossSite(req({ host: "localhost:3210", origin: "https://evil.example" }))).toBe(true);
+    expect(crossSite(req({ host: "localhost:3210", origin: "http://localhost:3000" }))).toBe(true);
+    expect(crossSite(req({ host: "localhost:3210", origin: "null" }))).toBe(true);
     expect(crossSite(req({ host: "evil.example:3210", "sec-fetch-site": "same-origin" }))).toBe(true);
     expect(crossSite(req({}))).toBe(true);
   });

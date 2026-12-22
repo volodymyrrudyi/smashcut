@@ -33,7 +33,7 @@
 
 ## Quick start
 
-You need Node 24+ and [ffmpeg](https://ffmpeg.org/download.html).
+You need Node 26+ and [ffmpeg](https://ffmpeg.org/download.html).
 
 ```sh
 npx smashcut init my-video
@@ -118,7 +118,7 @@ Run them in a video folder as `npx smashcut <command> .` (or `npm run dev` / `st
 |---|---|
 | `init <dir>` | Create a video folder: `timeline.ts`, a React component, `assets/`, editor and agent setup |
 | `dev <dir>` | Live preview with a timeline of every clip, caption and sound. Press **N** to leave a review note |
-| `render <dir>` | Render the MP4 with its soundtrack. `-c 4` parallel browsers, `--fps 60`, `--scale 2` for 4K, `--from` / `--to` frames |
+| `render <dir>` | Render to MP4 (`out.mp4`), animated GIF (`-o out.gif` or `--format gif`), or animated WebP (`-o out.webp` or `--format webp`). Supports `-c 4`, `--fps`, `--scale`, `--from`/`--to`, `--loop`, `--quality`, and `background: "transparent"` |
 | `still <dir> --frame N` | Render one frame as PNG |
 | `sheet <dir>` | A contact sheet: 12 labelled frames in one PNG (`--count N`, `--every 0.5`) |
 | `inspect <dir>` | Print every clip, caption and sound with its start and end (`--json` for scripts) |

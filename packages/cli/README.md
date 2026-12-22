@@ -18,6 +18,6 @@ times, so coding agents can check their own work. Every folder made by `init` in
 /plugin install smashcut --marketplace volodymyrrudyi/smashcut
 ```
 
-Requires Node 24+, `ffmpeg` on PATH, and a one-time `npx playwright install chromium-headless-shell`.
+Requires Node 26+, `ffmpeg` on PATH, and a one-time `npx playwright install chromium-headless-shell`.
 
-Website: https://getsmashcut.dev. Documentation and ten example videos: https://github.com/volodymyrrudyi/smashcut
+Website: https://getsmashcut.dev. Documentation and eleven example videos: https://github.com/volodymyrrudyi/smashcut

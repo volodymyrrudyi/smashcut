@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { mkdtemp, mkdir, readFile, rm, writeFile, copyFile, readdir, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { launchBrowser, openVideo, captureFrame } from "./browser";
@@ -60,7 +61,7 @@ integration("real browser and encoder regressions", () => {
     await renderStill(root, { frame: 5, output });
     const baseline = new URL("../fixtures/golden/ui.png", import.meta.url);
     if (process.env.SMASHCUT_UPDATE_GOLDENS === "1") await copyFile(output, baseline);
-    const expected = await rgb(baseline.pathname);
+    const expected = await rgb(fileURLToPath(baseline));
     const actual = await rgb(output);
     expect(actual.length).toBe(expected.length);
     let different = 0;
@@ -137,7 +138,7 @@ integration("real browser and encoder regressions", () => {
     const report = await inspectMediaCache(root);
     expect(report.entries).toBe(6);
     expect(report.staleEntries).toBe(3);
-    const { stdout: pruned } = await run(process.execPath, [new URL("../bin/smashcut.js", import.meta.url).pathname, "cache", root, "--prune", "--json"]);
+    const { stdout: pruned } = await run(process.execPath, [fileURLToPath(new URL("../bin/smashcut.js", import.meta.url)), "cache", root, "--prune", "--json"]);
     const removed = JSON.parse(pruned);
     expect(removed.removedEntries).toBe(3);
     expect(removed.removedBytes).toBe(report.staleBytes);
@@ -211,7 +212,7 @@ integration("real browser and encoder regressions", () => {
       await page.evaluate(() => window.__smashcut!.releaseAudio());
       await expect(page.evaluate(() => window.__smashcut!.audioChunk(0, 1))).rejects.toThrow("prepareAudio");
       const wav = path.join(root, "audio.wav");
-      await renderAudio(root, { output: wav, frame: 0 });
+      await renderAudio(root, { output: wav });
       const bytes = await readFile(wav);
       expect(bytes.toString("ascii", 0, 4)).toBe("RIFF");
       expect(bytes.readUInt32LE(40)).toBe(legacy.length);
@@ -245,5 +246,54 @@ integration("real browser and encoder regressions", () => {
     // Footage starts at 0.3s; rendering from 0.2s must preserve the initial 0.1s of silence.
     expect(rms(0, 0.05)).toBeLessThan(0.002);
     expect(rms(0.15, 0.4)).toBeGreaterThan(0.03);
+  }, 60_000);
+
+  it("renders animated GIF and animated WebP with odd dimensions, parallel workers, and transparency", async () => {
+    // Moving box on a transparent canvas exercises alpha preservation and frame-to-frame animation.
+    await writeTimeline(`
+      import { defineVideo, react } from "@smashcut/core";
+      import { useClip } from "@smashcut/runtime";
+      import { createElement } from "react";
+      function Dot() {
+        const { frame } = useClip();
+        return createElement("div", {
+          style: { position: "absolute", left: 4 + frame * 10, top: 10, width: 14, height: 14, background: "#38bdf8" },
+        });
+      }
+      export default defineVideo({ size: [65, 45], fps: 10, duration: 0.5, background: "transparent", layers: [react(Dot, {})] });
+    `);
+
+    const gifSingle = path.join(root, "anim-1.gif");
+    const gifParallel = path.join(root, "anim-2.gif");
+    await renderVideo(root, { output: gifSingle, concurrency: 1, crf: 18, loop: 0 });
+    await renderVideo(root, { output: gifParallel, concurrency: 2, crf: 18, loop: 0 });
+    const gifBytes = await readFile(gifSingle);
+    expect(gifBytes.toString("ascii", 0, 6)).toBe("GIF89a");
+    expect(await readFile(gifParallel)).toEqual(gifBytes);
+    const { stdout: gifProbe } = await run("ffprobe", ["-v", "error", "-count_frames", "-show_streams", "-of", "json", gifSingle]);
+    const gifStream = JSON.parse(gifProbe).streams[0];
+    expect(gifStream).toMatchObject({ codec_name: "gif", width: 65, height: 45, nb_read_frames: "5" });
+    const gifRgba = (await run("ffmpeg", ["-v", "error", "-i", gifSingle, "-f", "rawvideo", "-pix_fmt", "rgba", "-"], { encoding: "buffer" })).stdout;
+    const frameSize = 65 * 45 * 4;
+    expect(gifRgba.length).toBe(5 * frameSize);
+    // Top-left corner stays transparent (alpha === 0), and first/last frames differ as the dot moves.
+    expect(gifRgba[3]).toBe(0);
+    expect(gifRgba.subarray(0, frameSize)).not.toEqual(gifRgba.subarray(4 * frameSize, 5 * frameSize));
+
+    const webpSingle = path.join(root, "anim-1.webp");
+    const webpParallel = path.join(root, "anim-2.webp");
+    await renderVideo(root, { output: webpSingle, concurrency: 1, crf: 18, quality: 85, loop: 0 });
+    await renderVideo(root, { output: webpParallel, concurrency: 2, crf: 18, quality: 85, loop: 0 });
+    const webpBytes = await readFile(webpSingle);
+    expect(webpBytes.toString("ascii", 0, 4)).toBe("RIFF");
+    expect(webpBytes.toString("ascii", 8, 16)).toBe("WEBPVP8X");
+    // Animation bit (0x02) and Alpha bit (0x10) set in VP8X flags byte (offset 20).
+    expect(webpBytes[20] & 0x12).toBe(0x12);
+    expect(await readFile(webpParallel)).toEqual(webpBytes);
+    // Decode animated WebP with FFmpeg's webp_anim decoder to verify every frame is valid and animated.
+    const webpRgba = (await run("ffmpeg", ["-v", "error", "-i", webpSingle, "-f", "rawvideo", "-pix_fmt", "rgba", "-"], { encoding: "buffer" })).stdout;
+    expect(webpRgba.length).toBe(5 * frameSize);
+    expect(webpRgba[3]).toBe(0);
+    expect(webpRgba.subarray(0, frameSize)).not.toEqual(webpRgba.subarray(4 * frameSize, 5 * frameSize));
   }, 60_000);
 });

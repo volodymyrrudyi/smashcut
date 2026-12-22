@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { VoiceRequest } from "@smashcut/core";
 import type { SpokenWord, VoiceInfo, VoiceProvider } from "./provider";
 
@@ -74,6 +75,8 @@ async function call(path: string, key: string, init: RequestInit = {}): Promise<
 }
 
 const voiceLists = new Map<string, Promise<VoiceInfo[]>>();
+const MAX_VOICE_CACHE = 32;
+const keyHash = (key: string) => createHash("sha256").update(key).digest("hex");
 
 export const elevenlabs: VoiceProvider = {
   name: "elevenlabs",
@@ -81,7 +84,8 @@ export const elevenlabs: VoiceProvider = {
 
   async voices(key, signal) {
     // Cancellable requests own their fetch; account lists must never leak between credentials.
-    let list = signal ? undefined : voiceLists.get(key);
+    const cacheKey = keyHash(key);
+    let list = signal ? undefined : voiceLists.get(cacheKey);
     if (!list) {
       list = call("/v1/voices", key, { signal })
         .then((r) => r.json() as Promise<{ voices: { voice_id: string; name: string; category?: string; description?: string }[] }>)
@@ -90,8 +94,12 @@ export const elevenlabs: VoiceProvider = {
           description: [v.category, v.description].filter(Boolean).join(": ") || undefined,
         })));
       if (!signal) {
-        voiceLists.set(key, list);
-        void list.catch(() => voiceLists.delete(key));
+        if (voiceLists.size >= MAX_VOICE_CACHE) {
+          const oldest = voiceLists.keys().next().value;
+          if (oldest !== undefined) voiceLists.delete(oldest);
+        }
+        voiceLists.set(cacheKey, list);
+        void list.catch(() => voiceLists.delete(cacheKey));
       }
     }
     return list;
@@ -110,10 +118,10 @@ export const elevenlabs: VoiceProvider = {
     const extra: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(req.settings ?? {})) (VOICE_SETTINGS.has(k) ? voiceSettings : extra)[k] = v;
     const body = {
+      ...extra,
       text: req.text,
       model_id: model,
       ...(Object.keys(voiceSettings).length && { voice_settings: voiceSettings }),
-      ...extra,
     };
     const res = await call(`/v1/text-to-speech/${voiceId}/with-timestamps?output_format=${OUTPUT_FORMAT}`, key, {
       method: "POST",

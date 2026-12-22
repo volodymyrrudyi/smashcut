@@ -255,9 +255,13 @@ smashcut dev ~/videos/launch
   state, memoized particles and three.js setup): their seeds must not depend on the frame where a clip
   first mounts. `Math.random()` is supported for pure frame calculations, not persistent initialization.
   Components must calculate poses from the supplied time rather than accumulate state across frames.
-- `smashcut` (the CLI): serves the project through Vite and drives headless Chromium (Playwright). It screenshots
-  each frame and pipes the PNGs into ffmpeg (H.264). The frame range is split into chunks rendered by
-  parallel pages, and the chunks are then concatenated.
+- `smashcut` (the CLI): serves the project through Vite and drives headless Chromium (Playwright). For MP4 it
+  screenshots each frame and pipes the PNGs into ffmpeg (H.264), splits the frame range across parallel browsers,
+  and concatenates the chunks. For animated GIF (`--format gif` or `-o out.gif`) it runs a two-pass
+  `palettegen`/`paletteuse` pipeline, and for animated WebP (`--format webp` or `-o out.webp`) it uses ffmpeg's
+  `libwebp_anim` or falls back to Chromium's built-in WebP encoder with a RIFF container muxer. Both support
+  `--loop` (`0` = forever, `1` = play once), `--quality` (WebP, 0..100), `--fps`, `--scale`, `--from`/`--to`, and
+  transparent backgrounds (`background: "transparent"`).
 - Footage is never seeked in a `<video>` element. The CLI probes each file with ffprobe, extracts its frames as
   JPEGs at the render frame rate into `.smashcut/footage/`, and decodes its audio to PCM. Stills, sheets and frame
   ranges prepare only the source indices they need, including trims, looping, speed changes and parent cutoffs.

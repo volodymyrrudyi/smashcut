@@ -1,4 +1,4 @@
-import { addInto, biquad, reverb } from "./fx";
+import { addInto, biquad, intensityAt, reverb, smoothstep } from "./fx";
 import { bassNote, clap, fmNote, padNote, shaker, softKick } from "./instruments";
 import { composeHarmony, defaultSlots, fold, ROOTS, type Mode } from "./harmony";
 import { makeStereo, midiToFreq, noteToMidi, rng, type AudioSource, type Stereo } from "./synth";
@@ -28,26 +28,6 @@ export interface AmbientOptions {
   bpm?: number;
   /** Bars before the loop repeats; each chord lasts two bars. Default 8 (with `progression`, whole passes of it). */
   bars?: number;
-}
-
-const smoothstep = (a: number, b: number, x: number) => {
-  const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
-  return t * t * (3 - 2 * t);
-};
-
-/** Intensity at `t` seconds: a constant, or eased between keyframes. */
-function intensityAt(curve: number | [number, number][], t: number): number {
-  if (typeof curve === "number") return curve;
-  if (!curve.length) return 0;
-  if (t <= curve[0][0]) return curve[0][1];
-  for (let i = 1; i < curve.length; i++) {
-    const [t1, v1] = curve[i];
-    if (t <= t1) {
-      const [t0, v0] = curve[i - 1];
-      return v0 + (v1 - v0) * smoothstep(0, 1, (t - t0) / Math.max(1e-6, t1 - t0));
-    }
-  }
-  return curve[curve.length - 1][1];
 }
 
 /**

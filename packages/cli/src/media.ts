@@ -1,17 +1,32 @@
 import { execFile, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { copyFile, lstat, mkdir, opendir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
+import { MAX_FPS } from "@smashcut/core";
 
 const run = promisify(execFile);
 
-/** Highest frame rate footage frames are extracted at; also the limit for `--fps`. */
-export const MAX_FPS = 240;
+export { MAX_FPS };
 
 /** Sample rate footage audio is decoded at; the mixer resamples if it renders at another rate. */
 export const MEDIA_SAMPLE_RATE = 48_000;
+
+export class MediaPathError extends Error {}
+export class MediaNotFoundError extends Error {}
+
+let filterFlag: Promise<string> | undefined;
+
+/** FFmpeg 9 removed `-filter_script:v` in favor of `-/filter:v` (introduced in FFmpeg 7); FFmpeg 6 needs `-filter_script:v`. */
+function filterScriptFlag(): Promise<string> {
+  return (filterFlag ??= run("ffmpeg", ["-version"])
+    .then(({ stdout }) => {
+      const m = /ffmpeg version n?(\d+)/i.exec(stdout);
+      return m && Number(m[1]) < 7 ? "-filter_script:v" : "-/filter:v";
+    })
+    .catch(() => "-/filter:v"));
+}
 
 export interface ProbeResult {
   duration: number;
@@ -28,21 +43,38 @@ export interface ProbeResult {
 export class MediaCache {
   private controller = new AbortController();
   private jobs = new Map<string, Promise<unknown>>();
+  private readonly root: string;
   private readonly dir: string;
   private decoders = 0;
   private decoderSlots: (() => void)[] = [];
   private probes = new Map<string, { key: string; result: ProbeResult }>();
 
-  constructor(private readonly root: string) {
-    this.dir = path.join(root, ".smashcut", "footage");
+  constructor(root: string) {
+    this.root = path.resolve(root);
+    this.dir = path.join(this.root, ".smashcut", "footage");
   }
 
-  /** Map a timeline `src` such as `/assets/clip.mp4` to a file inside the project. */
+  /** Map a timeline `src` such as `/assets/clip.mp4` to a file inside the project (no traversal or symlink escape). */
   file(src: string): string {
-    if (/^[a-z]+:/i.test(src)) throw new Error(`Media must be a project file, got "${src}"`);
-    const file = path.join(this.root, decodeURIComponent(src));
-    if (!file.startsWith(this.root + path.sep)) throw new Error(`Media path escapes the project: "${src}"`);
-    if (!existsSync(file)) throw new Error(`File not found: ${src}`);
+    if (/^[a-z]+:/i.test(src)) throw new MediaPathError(`Media must be a project file, got "${src}"`);
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(src);
+    } catch {
+      throw new MediaPathError(`Invalid media path encoding: "${src}"`);
+    }
+    const file = path.join(this.root, decoded);
+    const rel = path.relative(this.root, file);
+    if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) {
+      throw new MediaPathError(`Media path escapes the project: "${src}"`);
+    }
+    if (!existsSync(file)) throw new MediaNotFoundError(`File not found: ${src}`);
+    const realRoot = realpathSync(this.root);
+    const realFile = realpathSync(file);
+    const realRel = path.relative(realRoot, realFile);
+    if (!realRel || realRel.startsWith("..") || path.isAbsolute(realRel)) {
+      throw new MediaPathError(`Media path escapes the project: "${src}"`);
+    }
     return file;
   }
 
@@ -163,8 +195,8 @@ export class MediaCache {
         await writeFile(filter, `fps=${fps},select=${select}`);
         process.stderr.write(`Extracting ${missing.length} frame(s) of ${src} at ${fps} fps...\n`);
         await this.decode([
-          "-i", file, "-an", "-filter_script:v", filter, "-fps_mode", "passthrough", "-enc_time_base", `1:${fps}`,
-          "-q:v", "2", "-frames:v", String(missing.length), "-frame_pts", "1", path.join(tmp, "%012d.jpg"),
+          "-i", file, "-an", await filterScriptFlag(), filter, "-fps_mode", "passthrough", "-enc_time_base", `1:${fps}`,
+          "-pix_fmt", "yuvj420p", "-q:v", "2", "-frames:v", String(missing.length), "-frame_pts", "1", path.join(tmp, "%012d.jpg"),
         ]);
         for (const image of (await readdir(tmp)).filter((f) => /^\d+\.jpg$/.test(f))) {
           await rename(path.join(tmp, image), path.join(dir, image));
@@ -174,7 +206,7 @@ export class MediaCache {
         const absent = missing.filter((i) => !existsSync(path.join(dir, frameName(i))));
         if (absent.length) {
           const last = path.join(tmp, "last.jpg");
-          await this.decode(["-i", file, "-an", "-vf", `fps=${fps}`, "-q:v", "2", "-update", "1", last]);
+          await this.decode(["-i", file, "-an", "-vf", `fps=${fps}`, "-pix_fmt", "yuvj420p", "-q:v", "2", "-update", "1", last]);
           if (!existsSync(last)) throw new Error(`ffmpeg extracted no frames from ${src}`);
           for (const index of absent) {
             const staged = path.join(tmp, frameName(index));

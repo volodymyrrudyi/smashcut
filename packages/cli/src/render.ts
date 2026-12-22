@@ -3,11 +3,37 @@ import { once } from "node:events";
 import { mkdir, mkdtemp, open, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Browser, Page } from "playwright";
-import type { TimelineSummary } from "@smashcut/core";
+import { MAX_FPS, type TimelineSummary } from "@smashcut/core";
 import { captureFrame, launchBrowser, openVideo, type RenderPage } from "./browser";
 import { startServer } from "./server";
 import type { MediaCache } from "./media";
 import { generateMissing, removeTakeFiles, unusedTakeFiles } from "./voice/takes";
+import { encodeWebpFrames, MAX_WEBP_DIMENSION, muxAnimatedWebp } from "./webp";
+
+export type OutputFormat = "mp4" | "gif" | "webp";
+
+const FORMATS = new Set<string>(["mp4", "gif", "webp"]);
+
+/** Determine output format from `--format` and/or the `-o` file extension (defaults to `"mp4"`). */
+export function resolveFormat(output?: string, format?: string): OutputFormat {
+  if (format !== undefined && !FORMATS.has(format)) {
+    throw new Error(`--format must be one of mp4, gif, webp, got "${format}"`);
+  }
+  const ext = output ? path.extname(output).slice(1).toLowerCase() : "";
+  if (ext && !FORMATS.has(ext) && format === undefined) {
+    throw new Error(`Unsupported output extension ".${ext}". Use .mp4, .gif, or .webp (or pass --format)`);
+  }
+  if (format && ext && FORMATS.has(ext) && ext !== format) {
+    throw new Error(`--format ${format} conflicts with output file extension ".${ext}"`);
+  }
+  return (format ?? (FORMATS.has(ext) ? ext : "mp4")) as OutputFormat;
+}
+
+export interface AudioOptions {
+  output: string;
+  fps?: number;
+  verbose?: boolean;
+}
 
 export interface StillOptions {
   frame: number;
@@ -20,10 +46,16 @@ export interface StillOptions {
 
 export interface RenderOptions {
   output: string;
+  /** Output container: "mp4" (H.264 + AAC), "gif" (animated GIF), or "webp" (animated WebP). Inferred from `output` when omitted. */
+  format?: OutputFormat;
   concurrency: number;
   from?: number;
   to?: number;
   crf: number;
+  /** WebP encoding quality (0..100). Default 80. */
+  quality?: number;
+  /** Play count for animated GIF/WebP: 0 = loop forever (default), 1 = play once, N = play N times. */
+  loop?: number;
   fps?: number;
   /** Pixel density: 2 renders a 1920×1080 layout at 3840×2160. */
   scale?: number;
@@ -69,8 +101,8 @@ export async function renderStill(projectDir: string, opts: StillOptions): Promi
       throw new Error(`Frame ${opts.frame} is out of range 0..${meta.durationInFrames - 1}`);
     }
     await prepareFootage(first, media, [[opts.frame, opts.frame]]);
-    await mkdir(path.dirname(opts.output), { recursive: true });
-    await writeFile(opts.output, await captureFrame(page, opts.frame));
+    await mkdir(path.dirname(path.resolve(opts.output)), { recursive: true });
+    await writeFile(opts.output, await captureFrame(page, opts.frame, { omitBackground: meta.transparent }));
   });
 }
 
@@ -133,7 +165,7 @@ export interface SheetOptions {
  */
 export function sheetFrames(total: number, fps: number, { count, every }: { count?: number; every?: number }): number[] {
   integer(total, "total frames", 1);
-  integer(fps, "fps", 1, 240);
+  integer(fps, "fps", 1, MAX_FPS);
   if (count !== undefined) integer(count, "count", 1);
   if (every !== undefined) {
     if (!Number.isFinite(every) || !(every > 0)) throw new Error("--every must be a positive number of seconds");
@@ -148,7 +180,9 @@ export function sheetFrames(total: number, fps: number, { count, every }: { coun
 export async function renderSheet(projectDir: string, opts: SheetOptions): Promise<{ frames: number[]; fps: number }> {
   if (opts.columns !== undefined) integer(opts.columns, "columns", 1);
   if (opts.count !== undefined) integer(opts.count, "count", 1);
-  if (opts.every !== undefined && (!Number.isFinite(opts.every) || opts.every <= 0)) throw new Error("--every must be a finite positive number");
+  if (opts.every !== undefined && (!Number.isFinite(opts.every) || opts.every <= 0)) {
+    throw new Error("--every must be a positive number of seconds");
+  }
   return withVideo(projectDir, opts, async ({ browser, first, media }) => {
     const { meta, page } = first;
     const frames = sheetFrames(meta.durationInFrames, meta.fps, opts);
@@ -168,15 +202,19 @@ export async function renderSheet(projectDir: string, opts: SheetOptions): Promi
       .map((f, i) => `<figure><img src="data:image/png;base64,${shots[i]}"><figcaption>${stamp(f)}</figcaption></figure>`)
       .join("");
     const sheet = await browser.newPage({ viewport: { width: columns * (w + 12) + 12, height: 200 } });
-    await sheet.setContent(`<!doctype html><style>
+    try {
+      await sheet.setContent(`<!doctype html><style>
       body { margin: 0; padding: 12px; background: #18181b; display: grid; gap: 12px;
         grid-template-columns: repeat(${columns}, ${w}px); font: 600 14px/1 ui-monospace, Menlo, monospace; color: #e4e4e7; }
       figure { margin: 0; } img { display: block; width: ${w}px; height: ${h}px; object-fit: contain; background: #000; }
       figcaption { padding: 7px 2px 0; }
     </style>${cells}`);
-    await sheet.waitForFunction(() => [...document.images].every((img) => img.complete));
-    await mkdir(path.dirname(path.resolve(opts.output)), { recursive: true });
-    await sheet.screenshot({ path: opts.output, fullPage: true });
+      await sheet.waitForFunction(() => [...document.images].every((img) => img.complete));
+      await mkdir(path.dirname(path.resolve(opts.output)), { recursive: true });
+      await sheet.screenshot({ path: opts.output, fullPage: true });
+    } finally {
+      await sheet.close();
+    }
     return { frames, fps: meta.fps };
   });
 }
@@ -251,7 +289,7 @@ async function exportAudio({ page, meta }: RenderPage, file: string): Promise<bo
   return true;
 }
 
-export async function renderAudio(projectDir: string, opts: StillOptions): Promise<boolean> {
+export async function renderAudio(projectDir: string, opts: AudioOptions): Promise<boolean> {
   assertFfmpeg();
   return withVideo(projectDir, opts, async ({ first }) => {
     await mkdir(path.dirname(path.resolve(opts.output)), { recursive: true });
@@ -263,6 +301,16 @@ function assertFfmpeg() {
   if (spawnSync("ffmpeg", ["-version"]).status !== 0) {
     throw new Error("ffmpeg not found on PATH (macOS: `brew install ffmpeg`)");
   }
+}
+
+let ffmpegWebp: boolean | undefined;
+
+/** True if the installed ffmpeg binary includes the `libwebp_anim` encoder. */
+function hasFfmpegWebp(): boolean {
+  if (ffmpegWebp !== undefined) return ffmpegWebp;
+  const r = spawnSync("ffmpeg", ["-hide_banner", "-encoders"], { encoding: "utf8" });
+  ffmpegWebp = r.status === 0 && /\blibwebp_anim\b/.test(r.stdout);
+  return ffmpegWebp;
 }
 
 async function runFfmpeg(args: string[]): Promise<void> {
@@ -287,18 +335,29 @@ export function chunkRange(from: number, to: number, n: number): [number, number
 
 export async function renderVideo(projectDir: string, opts: RenderOptions): Promise<void> {
   validatePageOptions(opts);
+  const format = resolveFormat(opts.output, opts.format);
   integer(opts.concurrency, "concurrency", 1);
   integer(opts.crf, "crf", 0, 51);
+  const quality = opts.quality ?? 80;
+  integer(quality, "quality", 0, 100);
+  const loop = opts.loop ?? 0;
+  integer(loop, "loop", 0, 65535);
   if (opts.from !== undefined) integer(opts.from, "from", 0);
   if (opts.to !== undefined) integer(opts.to, "to", opts.from ?? 0);
-  assertFfmpeg();
-  await withVideo(projectDir, opts, async ({ url, first, media }) => {
+  if (format !== "webp") assertFfmpeg();
+  await withVideo(projectDir, opts, async ({ browser, url, first, media }) => {
     const { meta } = first;
     const scale = opts.scale ?? 1;
     const width = Math.round(meta.width * scale);
     const height = Math.round(meta.height * scale);
-    if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 2 || height < 2 || width % 2 || height % 2) {
-      throw new Error(`H.264 output dimensions must be positive even numbers, got ${width}×${height}; adjust size or --scale`);
+    if (format === "mp4") {
+      if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 2 || height < 2 || width % 2 || height % 2) {
+        throw new Error(`H.264 output dimensions must be positive even numbers, got ${width}×${height}; adjust size or --scale`);
+      }
+    } else if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 1 || height < 1) {
+      throw new Error(`Output dimensions must be positive integers, got ${width}×${height}; adjust size or --scale`);
+    } else if (format === "webp" && (width > MAX_WEBP_DIMENSION || height > MAX_WEBP_DIMENSION)) {
+      throw new Error(`WebP output dimensions must be at most ${MAX_WEBP_DIMENSION}px, got ${width}×${height}`);
     }
     const from = opts.from ?? 0;
     const to = Math.min(opts.to ?? meta.durationInFrames - 1, meta.durationInFrames - 1);
@@ -324,6 +383,8 @@ export async function renderVideo(projectDir: string, opts: RenderOptions): Prom
       const controller = new AbortController();
       const { signal } = controller;
       let firstError: unknown;
+      const framesDir = format === "mp4" ? undefined : path.join(tmp, "frames");
+      if (framesDir) await mkdir(framesDir, { recursive: true });
       // One browser per chunk: pages in a shared browser serialize on its compositor.
       const results = await Promise.allSettled(
         chunks.map(async ([start, end], i) => {
@@ -342,12 +403,19 @@ export async function renderVideo(projectDir: string, opts: RenderOptions): Prom
               page = (await openVideo(own, url, opts)).page;
               signal.throwIfAborted();
             }
-            const file = path.join(tmp, `chunk-${String(i).padStart(3, "0")}.mp4`);
-            await encodeChunk(page, start, end, file, meta.fps, opts.crf, signal, () => {
+            if (format === "mp4") {
+              const file = path.join(tmp, `chunk-${String(i).padStart(3, "0")}.mp4`);
+              await encodeChunk(page, start, end, file, meta.fps, opts.crf, signal, () => {
+                done++;
+                report();
+              });
+              return file;
+            }
+            await capturePngRange(page, start, end, from, framesDir!, Boolean(meta.transparent), signal, () => {
               done++;
               report();
             });
-            return file;
+            return "";
           } catch (error) {
             if (!signal.aborted) {
               firstError = error;
@@ -367,6 +435,44 @@ export async function renderVideo(projectDir: string, opts: RenderOptions): Prom
       });
       process.stderr.write("\n");
 
+      if (format === "gif") {
+        const pattern = path.join(framesDir!, "frame-%06d.png");
+        const palette = path.join(tmp, "palette.png");
+        const statsMode = total === 1 ? "full" : "diff";
+        await runFfmpeg([
+          "-framerate", String(meta.fps), "-i", pattern,
+          "-vf", `palettegen=stats_mode=${statsMode}:reserve_transparent=on`,
+          palette,
+        ]);
+        // GIF muxer `-loop`: 0 = infinite, -1 = play once (no loop extension), N = repeat N times (N+1 plays).
+        const gifLoop = loop === 0 ? 0 : loop === 1 ? -1 : loop - 1;
+        await runFfmpeg([
+          "-framerate", String(meta.fps), "-i", pattern, "-i", palette,
+          "-lavfi", "paletteuse=dither=sierra2_4a:diff_mode=rectangle",
+          "-loop", String(gifLoop),
+          opts.output,
+        ]);
+        return;
+      }
+
+      if (format === "webp") {
+        if (hasFfmpegWebp()) {
+          const pattern = path.join(framesDir!, "frame-%06d.png");
+          await runFfmpeg([
+            "-framerate", String(meta.fps), "-i", pattern,
+            "-c:v", "libwebp_anim", "-lossless", "0", "-quality", String(quality),
+            "-compression_level", "4", "-loop", String(loop), "-an",
+            opts.output,
+          ]);
+        } else {
+          const pngFiles = Array.from({ length: total }, (_, idx) => path.join(framesDir!, `frame-${String(idx).padStart(6, "0")}.png`));
+          const webpFrames = await encodeWebpFrames(browser, pngFiles, quality, signal);
+          const animated = muxAnimatedWebp(webpFrames, { width, height, fps: meta.fps, loop });
+          await writeFile(opts.output, animated);
+        }
+        return;
+      }
+
       let video = files[0];
       if (files.length > 1) {
         video = path.join(tmp, "video.mp4");
@@ -384,8 +490,6 @@ export async function renderVideo(projectDir: string, opts: RenderOptions): Prom
           "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
           "-movflags", "+faststart", opts.output,
         ]);
-      } else if (files.length === 1) {
-        await rename(video, opts.output);
       } else {
         await runFfmpeg(["-i", video, "-c", "copy", "-movflags", "+faststart", opts.output]);
       }
@@ -397,6 +501,20 @@ export async function renderVideo(projectDir: string, opts: RenderOptions): Prom
       }
     }
   });
+}
+
+/** Capture `[start..end]` as sequentially numbered PNGs for GIF / animated WebP encoding. */
+async function capturePngRange(
+  page: Page, start: number, end: number, baseFrame: number, dir: string,
+  omitBackground: boolean, signal: AbortSignal, progress: () => void,
+): Promise<void> {
+  for (let frame = start; frame <= end; frame++) {
+    signal.throwIfAborted();
+    const png = await captureFrame(page, frame, { omitBackground });
+    signal.throwIfAborted();
+    await writeFile(path.join(dir, `frame-${String(frame - baseFrame).padStart(6, "0")}.png`), png);
+    progress();
+  }
 }
 
 /** Own the encoder for the whole chunk, including capture failures and cancellation. */
@@ -458,7 +576,7 @@ function integer(value: number, name: string, min: number, max = Number.MAX_SAFE
 }
 
 function validatePageOptions(opts: { fps?: number; scale?: number }): void {
-  if (opts.fps !== undefined) integer(opts.fps, "fps", 1, 240);
+  if (opts.fps !== undefined) integer(opts.fps, "fps", 1, MAX_FPS);
   if (opts.scale !== undefined && (!Number.isFinite(opts.scale) || opts.scale <= 0)) {
     throw new Error("--scale must be a finite positive number");
   }

@@ -16,6 +16,7 @@ export function positiveInteger(value: number, name: string, max = Number.MAX_SA
 
 /** Validate raw compositions too, so callers cannot bypass checks by spreading a builder's result. */
 export function validateComposition(comp: Composition): void {
+  if (!Array.isArray(comp.layers)) throw new Error("Video layers must be an array");
   positiveInteger(comp.width, "Video width");
   positiveInteger(comp.height, "Video height");
   positiveInteger(comp.fps, "Video fps", MAX_FPS);
@@ -24,6 +25,7 @@ export function validateComposition(comp: Composition): void {
   const walk = (node: Node, path: string) => {
     if (node.at !== undefined) finiteNumber(node.at, `${path} at`);
     if (node.duration !== undefined) finiteNumber(node.duration, `${path} duration`);
+    if (node.kind === "subtitles") finiteNumber(node.from, `${path} from`);
     if (node.kind === "video") {
       if (node.playbackRate !== undefined) finiteNumber(node.playbackRate, `${path} playbackRate`, Number.MIN_VALUE);
       if (node.trim) {

@@ -27,6 +27,8 @@ export interface VideoMeta {
   height: number;
   fps: number;
   durationInFrames: number;
+  /** True when the composition background is transparent (preserved in PNG/GIF/WebP output). */
+  transparent?: boolean;
   /** Footage files in the timeline, so the CLI can build their frame caches before capturing. */
   footage: string[];
   /** Target LUFS for the exported soundtrack, or null to leave it as mixed. */
@@ -101,6 +103,11 @@ function showError(err: unknown) {
   document.body.append(pre);
 }
 
+function isTransparent(bg: string): boolean {
+  const s = bg.trim().toLowerCase();
+  return s === "transparent" || /^#[0-9a-f]{3}0$/.test(s) || /^#[0-9a-f]{6}00$/.test(s) || /^rgba?\(.*[,/]\s*0(?:\.0+)?%?\s*\)$/.test(s);
+}
+
 export async function mount(composition: Composition, el = document.getElementById("root")!) {
   const params = new URLSearchParams(location.search);
   const renderMode = params.has("render");
@@ -145,6 +152,7 @@ export async function mount(composition: Composition, el = document.getElementBy
       height: comp.height,
       fps: comp.fps,
       durationInFrames: comp.durationInFrames,
+      transparent: isTransparent(comp.background),
       footage: Object.keys(comp.media),
       loudness: composition.loudness === false || composition.loudness === undefined ? null : composition.loudness,
       voices: { all: voiceRequests(composition.audio), missing },

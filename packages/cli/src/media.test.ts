@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mock = vi.hoisted(() => ({ spawn: vi.fn() }));
 vi.mock("node:child_process", async (original) => ({ ...await original<typeof import("node:child_process")>(), spawn: mock.spawn }));
-import { inspectMediaCache, MediaCache } from "./media";
+import { inspectMediaCache, MediaCache, MediaNotFoundError, MediaPathError } from "./media";
 let root: string;
 beforeEach(async () => {
   root = await mkdtemp(path.join(os.tmpdir(), "smashcut-media-"));
@@ -110,5 +110,25 @@ describe("cache pruning boundaries", () => {
 
   it("returns an empty report for a project with no media cache", async () => {
     expect(await inspectMediaCache(root, true)).toEqual({ entries: 0, bytes: 0, staleEntries: 0, staleBytes: 0, removedEntries: 0, removedBytes: 0 });
+  });
+});
+
+describe("media path containment", () => {
+  it("rejects path traversal, symlinks escaping the project, malformed encodings and missing files", async () => {
+    const outside = await mkdtemp(path.join(os.tmpdir(), "smashcut-outside-"));
+    try {
+      const secret = path.join(outside, "secret.mp4");
+      await writeFile(secret, "secret");
+      await symlink(secret, path.join(root, "escape.mp4"));
+      const cache = new MediaCache(root);
+      expect(() => cache.file("/../outside.mp4")).toThrow(MediaPathError);
+      expect(() => cache.file("/%E0%A4%A")).toThrow(MediaPathError);
+      expect(() => cache.file("file:///etc/passwd")).toThrow(MediaPathError);
+      expect(() => cache.file("/escape.mp4")).toThrow(MediaPathError);
+      expect(() => cache.file("/missing.mp4")).toThrow(MediaNotFoundError);
+      expect(cache.file("/clip.mp4")).toBe(path.join(root, "clip.mp4"));
+    } finally {
+      await rm(outside, { recursive: true, force: true });
+    }
   });
 });

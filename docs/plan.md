@@ -4,7 +4,7 @@ Videos defined as code. Each video is a folder with `timeline.ts`, `assets/` and
 renderer is our own (an alternative to Remotion): a pure TypeScript model, a React runtime in headless Chromium,
 and ffmpeg for encoding.
 
-_Last updated: 2026-11-05_
+_Last updated: 2026-12-22_
 
 ## Architecture (as built)
 
@@ -13,7 +13,7 @@ _Last updated: 2026-11-05_
 | `@smashcut/core` | Pure model, with no DOM. Builders (`defineVideo`, `series`, `group`, `text`, `image`, `video`, `solid`, `react`), time resolution (seconds → frames, transition overlaps, footage durations from media info), footage timing (`footageTime`, `footageFrame`), animation (`kf`, `interpolate`, `spring`, easings), per-frame visuals, and the whole audio engine, including mixing footage audio. |
 | `@smashcut/runtime` | Browser side. A React renderer for a frame, the `delayRender` readiness gate, determinism shims (`Date.now`, `performance.now`, `Math.random` per frame), the dev preview player with synced audio, and the `window.__smashcut` bridge. Before resolving the timeline, it probes footage files and loads their audio when the soundtrack is needed. |
 | `@smashcut/three` | Optional three.js integration: the `three(setup)` node, with a renderer, scene and camera per clip, async setup through `delayRender`, and per-frame posing from `t`. |
-| `smashcut` (CLI) | `smashcut dev / still / render / audio`. A Vite dev server serves the project and the footage endpoints (`/__smashcut/media/info`, `/frame`, `/audio`, backed by `MediaCache`). Playwright drives one Chromium per chunk, screenshots are piped to ffmpeg (H.264), the chunks are concatenated, and AAC audio is muxed in. |
+| `smashcut` (CLI) | `smashcut init / dev / still / sheet / inspect / render / audio / cache / voiceover / voices`. A Vite dev server serves the project, footage/audio endpoints (`/__smashcut/media/info`, `/frame`, `/audio`, `/sound`, backed by `MediaCache`), review notes (`/__smashcut/notes`), and voiceover generation (`/__smashcut/voice/generate`). Playwright drives one Chromium per chunk, screenshots are piped to ffmpeg (H.264), the chunks are concatenated, and AAC audio is muxed in. |
 
 Key decisions:
 - **Timing is authored in seconds.** Frames are only sampled, so `--fps 30/60/120` renders the same timeline with
@@ -85,7 +85,7 @@ Key decisions:
     can only be judged by ear: audition files are written to `examples/typing/out/keys/` (v3 = current).
   - `camera(shots)` / `zoomTo(target, { at, duration, hold })`: zoom and pan a group so a frame-pixel point lands
     in the centre, eased between shots.
-- [x] **Examples.** Ten videos under `examples/`, each showing a group of features (listed under "The ten
+- [x] **Examples.** Eleven videos under `examples/`, each showing a group of features (listed under "The eleven
       examples" below and in the README).
 - [x] **Frames and picture-in-picture.**
   - `framed(content, { chrome, width, height, viewport, url, title, theme, radius, shadow, border, background })`:
@@ -196,7 +196,7 @@ Key decisions:
       (a red field plus a message from a given time).
 - [x] **`dip` transition.** Out to the background, then in, so a title card's text never overlaps the incoming
       scene the way a crossfade would.
-- [x] **The ten examples.** Each example shows a group of features, most of them in combination:
+- [x] **The eleven examples.** Each example shows a group of features, most of them in combination:
   - `hello`: the basics, with `modern()` music and effects.
   - `motion` (~18 s): every `enter` / `exit` effect, every transition type (in several directions, with easings),
     `interpolate` easings racing a `spring`, three damping values, a seeded `rng` particle burst, `chiptune()` with
@@ -206,6 +206,7 @@ Key decisions:
     and `zoomTo()`.
   - `subtitles`: one SRT in several presets, a VTT with word timing, the `highlight` preset (estimated word timing)
     with a custom style and colour, and an `ambient()` bed that ducks under the scene ticks.
+  - `voiceover`: ElevenLabs narration driving scene cuts, word-timed titles, sound effects and highlighted captions.
   - `typing`: each field in the first scene on a different switch (named in its label), a typo noticed two
     characters late, and the camera following the typing in the second scene.
   - `footage`: records `site/index.html`, a local made-up task board (no network, so re-capturing gives the same
@@ -219,14 +220,16 @@ Key decisions:
     built as SRT from scene times, a phone whose chart `fetch`es `assets/stats.json` under `delayRender`, a text
     watermark. The comment points at `--fps 60`.
   - `launch`: smashcut's own launch video. The 3D logo, a `timeline.ts` typed into a dark `window` frame with the
-    camera following the caret (`lib/Editor.tsx` exports the layout), the board footage (linked from `footage`) next
+    camera following the caret (`lib/Editor.tsx` exports the layout), the board footage next
     to a `smashcut render` terminal, narration captions, decor, and `groove({ intensity, end })` ending on a chord.
   - Shared look: `hello/lib/theme.ts` (`theme`, `paper`, `font`), `Fonts.tsx` and `Background.tsx`. Each video that
     uses Inter has its own `assets/fonts/inter.woff2`, since `asset()` resolves per video.
-- [x] **Tests.** 68 unit tests (time resolution, visuals, audio determinism and levels, footage timing, frame
+- [x] **Tests.** Comprehensive unit tests (time resolution, visuals, audio determinism and levels, footage timing, frame
       indices and audio mixing, typing schedules and carets, finger map and rhythm, keyboard sound and its finger
       variance, camera framing, SRT/VTT parsing and word timing, subtitle durations, frame resolution, pip,
-      decoration nodes, ambient determinism and level, ducking, typos, groove intensity, plucked-string pitch and decay, timeline summaries, contact-sheet frame picking) and a clean typecheck.
+      decoration nodes, ambient determinism and level, ducking, typos, groove intensity, plucked-string pitch and decay,
+      timeline summaries, contact-sheet frame picking, validation, media lifecycle, voiceover takes, security checks),
+      integration browser/encoder tests, and a clean typecheck.
 
 ### Remaining for the MVP (from the original plan)
 - [x] **npm packages.** `@smashcut/core`, `@smashcut/runtime`, `@smashcut/three` and the CLI as `smashcut`, all
@@ -271,8 +274,7 @@ Key decisions:
       `docs/performance/`.
 - [ ] **Optional reduced-resolution footage caches.** Cache display-sized frames for previews while retaining
       full source detail for zooms and high-resolution renders.
-- [ ] **Audio files** (`sound(asset("track.mp3"))`), decoded with ffmpeg. Deferred by decision on 2026-10-28. The
-      footage audio decoding can be reused, so this is now cheap.
+- [x] **Audio files** (`audioFile(asset("track.mp3"))` / `sample(asset("take.wav"), { at })`), decoded with ffmpeg via `/__smashcut/media/sound`.
 - [ ] **Pitch-preserving speed change** for footage audio (e.g. ffmpeg `atempo` at decode time).
 - [ ] **A demo of footage audio.** `examples/footage` uses a silent screen recording, so a clip's own audio track is
       only covered by unit tests.
@@ -311,8 +313,8 @@ Key decisions:
 - Footage audio follows `playbackRate` by resampling, so its pitch shifts with the speed.
 - Footage must be a file inside the project. URLs aren't supported.
 - Examples share code through `examples/hello/lib`, but each keeps its own copy of `inter.woff2` (and `launch`
-  symlinks `footage`'s recording), because `asset()` resolves against each project. Cross-project assets would remove
-  the duplication.
+  keeps its own copy of `tour.mp4`), because `asset()` resolves strictly inside each project root. Cross-project
+  assets would remove the duplication.
 - `examples/footage/site/index.html` types into its fields with its own timers, so the footage's key sounds are evenly
   spaced ticks over the typing window (`TYPED` in `lib/tour.ts`), not one per character.
 - H.264 4K60 is level 5.2, which some older hardware decoders can't play.

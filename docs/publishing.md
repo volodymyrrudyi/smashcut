@@ -53,9 +53,10 @@ registry doesn't check dependencies at publish time. If one package fails, fix i
 ## CI
 
 `.github/workflows/ci.yml` runs on every push to `main` and every pull request:
-- typecheck and unit tests on Node 24 and 26;
-- a still of every example, plus a full MP4 of `footage` (video, audio and footage decoding), uploaded as the
-  `renders` artifact for a week;
+- typecheck and unit tests on Node 26 (pinned in `.nvmrc`);
+- integration tests (`npm run test:integration`), `inspect` on every example, a 6-frame contact `sheet` of every
+  example except `voiceover` (which needs an API key), plus a full MP4 of `footage` (video, audio and footage
+  decoding), uploaded as the `renders` artifact for a week;
 - an install from the packed tarballs in a folder outside the repo: `smashcut init`, then a still.
 
 ## Checking a release before publishing

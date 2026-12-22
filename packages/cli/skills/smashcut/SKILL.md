@@ -34,8 +34,13 @@ You can't watch the preview, so check your work with `inspect` and `sheet` after
    (a frame every half second), `--count 24`, or one full-size frame with `npx smashcut still . --frame 120`.
    Check text overflow and overlap, things off-screen, empty or black frames, and readability.
 5. **Fix** and repeat 3–4 until the sheet looks right.
-6. **Render**: `npx smashcut render .` writes `out/<name>.mp4` with the soundtrack. Options: `-o file.mp4`,
-   `-c 4` (parallel browsers), `--fps 60`, `--scale 2` (a 1080p layout at 4K), `--from N --to N` (frame range).
+6. **Render**: `npx smashcut render .` writes `out/<name>.mp4` with the soundtrack, or animated GIF / WebP with
+   `-o out.gif` / `-o out.webp` (or `--format gif` / `--format webp`). Options: `-o file`, `--format mp4|gif|webp`,
+   `-c 4` (parallel browsers), `--fps 60` (or `--fps 15` for lighter GIFs), `--scale 2` (or `0.5` to downscale),
+   `--from N --to N` (frame range), `--loop 0` (`0` = forever, `1` = once), `--quality 80` (WebP, 0..100). Set
+   `background: "transparent"` in `defineVideo` for transparent GIF/WebP/PNG output.
+   Other commands: `npx smashcut audio .` (WAV soundtrack), `npx smashcut voiceover . [--prune]` and
+   `npx smashcut voices .` (manage TTS takes), `npx smashcut cache . [--prune]` (inspect or prune cached footage).
 
 Don't start `smashcut dev` yourself: it's a long-running server for the user to watch in a browser. When the user
 has reviewed in `dev`, they may have left notes: read `.smashcut/notes.json`. Each note has `time`, `frame`,
@@ -167,6 +172,7 @@ closest one (some import shared helpers from `examples/hello/lib`; copy those to
 | `motion` | Every enter/exit effect and transition, easings, springs, seeded randomness |
 | `frames` | Browser, window and phone frames, picture-in-picture, a screenshot with a call-out and zoom |
 | `subtitles` | SRT and VTT captions in every preset |
+| `voiceover` | ElevenLabs narration driving cuts, titles, effects and highlighted captions |
 | `typing` | Form filling with typos, keyboard sounds and a camera that follows |
 | `footage` | A screen recording trimmed into scenes, sped up and looped |
 | `decor` | Vignette, watermark, border, grain |

@@ -3,12 +3,11 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import { initProject } from "./init";
 import { FROM_NPM } from "./paths";
-import { inspectMediaCache, MAX_FPS } from "./media";
-import { formatTimeline } from "@smashcut/core";
-import { inspectVideo, renderAudio, renderSheet, renderStill, renderVideo, voiceover } from "./render";
+import { inspectMediaCache } from "./media";
+import { DEFAULT_VOICE_PROVIDER, formatTimeline, MAX_FPS } from "@smashcut/core";
+import { inspectVideo, renderAudio, renderSheet, renderStill, renderVideo, resolveFormat, voiceover } from "./render";
 import { startServer } from "./server";
 import { getProvider, loadEnv, providerKey } from "./voice/provider";
-import { DEFAULT_VOICE_PROVIDER } from "@smashcut/core";
 
 const USAGE = `Usage:
   smashcut init <dir>                               Create a new video folder (anywhere on disk)
@@ -17,8 +16,9 @@ const USAGE = `Usage:
   smashcut sheet <dir> [--count 12 | --every 1] [--columns N] [-o out.png]
                                                 Render a contact sheet: many frames, labelled, in one PNG
   smashcut inspect <dir> [--json]                   List every clip, caption and sound with its times
-  smashcut render <dir> [-o out.mp4] [--concurrency N] [--from N] [--to N] [--crf 18]
-                                                Render the video to MP4
+  smashcut render <dir> [-o out.mp4|out.gif|out.webp] [--format mp4|gif|webp]
+                        [--concurrency N] [--from N] [--to N] [--crf 18] [--quality 80] [--loop 0]
+                                                Render to MP4 (default), animated GIF, or animated WebP
   smashcut cache <dir> [--prune] [--json]           Show cache size; --prune removes stale generated media
   smashcut audio <dir> [-o out.wav]                 Export just the soundtrack
   smashcut voiceover <dir> [--prune]                Generate missing voiceover lines into voiceovers/;
@@ -52,6 +52,9 @@ async function main(argv: string[]) {
       from: { type: "string" },
       to: { type: "string" },
       crf: { type: "string" },
+      format: { type: "string" },
+      quality: { type: "string" },
+      loop: { type: "string" },
       fps: { type: "string" },
       scale: { type: "string" },
       count: { type: "string" },
@@ -138,7 +141,7 @@ async function main(argv: string[]) {
     }
     case "audio": {
       const output = values.output ?? path.join(dir, "out", `${name}.wav`);
-      const written = await renderAudio(dir, { frame: 0, output, fps, verbose: values.verbose });
+      const written = await renderAudio(dir, { output, fps, verbose: values.verbose });
       console.log(written ? `Wrote ${output}` : "This video has no audio");
       return;
     }
@@ -152,14 +155,18 @@ async function main(argv: string[]) {
       return;
     }
     case "render": {
-      const output = values.output ?? path.join(dir, "out", `${name}${suffix}.mp4`);
+      const format = resolveFormat(values.output, values.format);
+      const output = values.output ?? path.join(dir, "out", `${name}${suffix}.${format}`);
       const started = performance.now();
       await renderVideo(dir, {
         output,
+        format,
         concurrency: int(values.concurrency, "concurrency") ?? Math.max(1, Math.min(4, Math.floor(os.availableParallelism() / 2))),
         from: int(values.from, "from"),
         to: int(values.to, "to"),
         crf: int(values.crf, "crf") ?? 18,
+        quality: int(values.quality, "quality"),
+        loop: int(values.loop, "loop"),
         fps,
         scale,
         verbose: values.verbose,

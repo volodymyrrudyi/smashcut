@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -30,6 +30,11 @@ export function takeName(req: VoiceRequest): string {
   return slug ? `${slug}-${hash}` : hash;
 }
 
+/** True when `name` is a single filename with no directory traversal, suitable inside `voiceovers/`. */
+function isSafeTakeFile(name: unknown): name is string {
+  return typeof name === "string" && name.length > 0 && name !== "." && name !== ".." && !/[\\/]/.test(name) && path.basename(name) === name;
+}
+
 /** Every stored take, with its audio as a project path (`/voiceovers/…`), ready for the timeline. */
 export async function readTakes(root: string): Promise<VoiceTake[]> {
   const dir = path.join(root, VOICE_DIR);
@@ -38,7 +43,7 @@ export async function readTakes(root: string): Promise<VoiceTake[]> {
   for (const file of (await readdir(dir)).filter((f) => f.endsWith(".json")).sort()) {
     try {
       const take = JSON.parse(await readFile(path.join(dir, file), "utf8")) as StoredTake;
-      if (!existsSync(path.join(dir, take.audio))) continue;
+      if (!isSafeTakeFile(take.audio) || !existsSync(path.join(dir, take.audio))) continue;
       const { generated: _, ...rest } = take;
       out.push({ ...rest, audio: `/${VOICE_DIR}/${encodeURIComponent(take.audio)}` });
     } catch {
@@ -61,18 +66,30 @@ async function probeDuration(file: string): Promise<number | undefined> {
   }
 }
 
-const jobs = new Map<string, Promise<VoiceTake>>();
+interface InFlightTake {
+  promise: Promise<VoiceTake>;
+  controller: AbortController;
+  waiters: number;
+}
+
+const jobs = new Map<string, InFlightTake>();
 
 /** Generate one take and store it (audio + JSON). Concurrent calls for the same request share the work. */
 export function generateTake(root: string, req: VoiceRequest, provider: VoiceProvider = getProvider(req.provider), signal?: AbortSignal): Promise<VoiceTake> {
+  if (signal?.aborted) return Promise.reject(signal.reason);
   const id = `${path.resolve(root)}\0${voiceKey(req)}`;
-  let job = jobs.get(id);
-  if (!job) {
-    job = (async () => {
+  let entry = jobs.get(id);
+  if (!entry) {
+    const controller = new AbortController();
+    const jobSignal = controller.signal;
+    const promise = (async () => {
       const key = providerKey(provider);
-      signal?.throwIfAborted();
-      const result = await provider.synthesize(req, key, signal);
-      signal?.throwIfAborted();
+      jobSignal.throwIfAborted();
+      const result = await provider.synthesize(req, key, jobSignal);
+      jobSignal.throwIfAborted();
+      if (!/^[a-z0-9]+$/i.test(result.format)) {
+        throw new Error(`Invalid audio format "${result.format}" from provider "${provider.name}"`);
+      }
       const dir = path.join(root, VOICE_DIR);
       await mkdir(dir, { recursive: true });
       const name = takeName(req);
@@ -94,14 +111,51 @@ export function generateTake(root: string, req: VoiceRequest, provider: VoicePro
       };
       // JSON last (and atomically): a take only counts once its JSON exists.
       const json = path.join(dir, `${name}.json`);
-      await writeFile(`${json}.tmp`, JSON.stringify(take, null, 2) + "\n");
-      await rename(`${json}.tmp`, json);
+      const tmp = `${json}.tmp-${randomUUID()}`;
+      try {
+        await writeFile(tmp, JSON.stringify(take, null, 2) + "\n");
+        await rename(tmp, json);
+      } finally {
+        await rm(tmp, { force: true });
+      }
       return { ...take, audio: `/${VOICE_DIR}/${encodeURIComponent(audioFile)}` };
     })();
-    jobs.set(id, job);
-    job.finally(() => jobs.delete(id)).catch(() => {});
+    entry = { promise, controller, waiters: 0 };
+    jobs.set(id, entry);
+    void promise.finally(() => { if (jobs.get(id) === entry) jobs.delete(id); }).catch(() => {});
   }
-  return job;
+  const active = entry;
+  active.waiters++;
+  if (!signal) {
+    return active.promise.finally(() => { active.waiters = Math.max(0, active.waiters - 1); });
+  }
+  return new Promise<VoiceTake>((resolve, reject) => {
+    let settled = false;
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      active.waiters = Math.max(0, active.waiters - 1);
+      if (active.waiters === 0) active.controller.abort(signal.reason);
+      reject(signal.reason);
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    active.promise.then(
+      (take) => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener("abort", onAbort);
+        active.waiters = Math.max(0, active.waiters - 1);
+        resolve(take);
+      },
+      (err) => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener("abort", onAbort);
+        active.waiters = Math.max(0, active.waiters - 1);
+        reject(err);
+      },
+    );
+  });
 }
 
 /** Generate every request that has no stored take yet, a few at a time. Returns the new takes. */
@@ -155,7 +209,10 @@ export async function unusedTakeFiles(root: string, requests: readonly VoiceRequ
   for (const file of (await readdir(dir)).filter((f) => f.endsWith(".json"))) {
     try {
       const take = JSON.parse(await readFile(path.join(dir, file), "utf8")) as StoredTake;
-      if (!used.has(voiceKey(take))) out.push(file, take.audio);
+      if (!used.has(voiceKey(take))) {
+        out.push(file);
+        if (isSafeTakeFile(take.audio)) out.push(take.audio);
+      }
     } catch {}
   }
   return out;

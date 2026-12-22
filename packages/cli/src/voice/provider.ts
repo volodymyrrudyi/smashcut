@@ -38,7 +38,7 @@ export interface VoiceProvider {
 export const PROVIDERS: Record<string, VoiceProvider> = { elevenlabs };
 
 export function getProvider(name: string): VoiceProvider {
-  const provider = PROVIDERS[name];
+  const provider = Object.hasOwn(PROVIDERS, name) ? PROVIDERS[name] : undefined;
   if (!provider) throw new Error(`Unknown voice provider "${name}". Available: ${Object.keys(PROVIDERS).join(", ")}`);
   return provider;
 }

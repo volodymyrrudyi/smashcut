@@ -77,7 +77,8 @@ for (const duration of durations) {
         const audio = await page.evaluate(() => window.__smashcut.audio(48000));
         bytes = Buffer.from(audio ?? "", "base64").length;
       }
-      peak.renderer = Math.max(peak.renderer ?? 0, await rendererRss() ?? 0);
+      const endRss = await rendererRss();
+      if (endRss !== null) peak.renderer = Math.max(peak.renderer ?? 0, endRss);
       peak.node = Math.max(peak.node, process.memoryUsage().rss);
     } finally { clearInterval(timer); await sampleJob; }
     results.push({ mode, duration, pcmBytes: bytes, elapsedMs: Math.round(performance.now() - started), baselineRss: baseline, peakRss: peak,

@@ -10,3 +10,4 @@ export * from "./subtitles";
 export * from "./visual";
 export * from "./audio";
 export * from "./inspect";
+export { MAX_FPS } from "./validate";

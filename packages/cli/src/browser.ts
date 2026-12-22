@@ -31,14 +31,18 @@ export async function openVideo(
   return { page, meta };
 }
 
-export async function captureFrame(page: Page, frame: number): Promise<Buffer> {
+export async function captureFrame(
+  page: Page,
+  frame: number,
+  opts: { omitBackground?: boolean } = {},
+): Promise<Buffer> {
   try {
     await page.evaluate(async (f) => {
       if (window.__smashcut_error) throw new Error(window.__smashcut_error);
       await window.__smashcut!.seek(f);
       if (window.__smashcut_error) throw new Error(window.__smashcut_error);
     }, frame);
-    return await page.screenshot({ type: "png" });
+    return await page.screenshot({ type: "png", omitBackground: opts.omitBackground });
   } catch (cause) {
     throw new Error(`Failed to capture frame ${frame}: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
   }

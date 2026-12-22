@@ -46,4 +46,24 @@ describe("ElevenLabs request lifecycle", () => {
     expect((await elevenlabs.voices("account-one"))[0].id).toBe("account-one");
     expect(fetch).toHaveBeenCalledTimes(2);
   });
+
+  it("prevents req.settings from overwriting text, model_id, or voice_settings", async () => {
+    let sent: Record<string, unknown> | undefined;
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit) => {
+      sent = JSON.parse(String(init.body));
+      return new Response(JSON.stringify({ audio_base64: Buffer.from("mp3").toString("base64") }));
+    }));
+    await elevenlabs.synthesize(
+      {
+        ...request,
+        text: "Original text",
+        settings: { text: "Injected text", model_id: "evil_model", stability: 0.4, language_code: "en" },
+      },
+      "test-key",
+    );
+    expect(sent?.text).toBe("Original text");
+    expect(sent?.model_id).toBe("eleven_multilingual_v2");
+    expect(sent?.voice_settings).toEqual({ stability: 0.4 });
+    expect(sent?.language_code).toBe("en");
+  });
 });

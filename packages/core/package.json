@@ -11,7 +11,7 @@
   ],
   "license": "MIT",
   "author": "Volodymyr Rudyi",
-  "homepage": "https://github.com/volodymyrrudyi/smashcut#readme",
+  "homepage": "https://getsmashcut.dev",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/volodymyrrudyi/smashcut.git",
@@ -30,6 +30,9 @@
     "src",
     "!src/**/*.test.ts"
   ],
+  "engines": {
+    "node": ">=26"
+  },
   "publishConfig": {
     "access": "public"
   }

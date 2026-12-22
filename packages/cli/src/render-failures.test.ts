@@ -93,6 +93,7 @@ describe("render option validation", () => {
   it.each([
     { concurrency: 0 }, { concurrency: 1.5 }, { crf: 52 }, { crf: -1 },
     { from: NaN }, { from: -1 }, { from: 3, to: 2 }, { scale: Infinity }, { fps: 0 },
+    { quality: -1 }, { quality: 101 }, { loop: -1 }, { loop: 65536 },
   ])("rejects invalid options before starting services: %j", async (invalid) => {
     await expect(renderVideo(root, { ...options(), ...invalid })).rejects.toThrow();
     expect(mocks.start).not.toHaveBeenCalled();
@@ -108,5 +109,14 @@ describe("render option validation", () => {
     await expect(renderVideo(root, options())).rejects.toThrow("positive even numbers");
     expect(mocks.spawn).not.toHaveBeenCalled();
     expect(closeServer).toHaveBeenCalledOnce();
+  });
+  it("allows odd dimensions for GIF and WebP and cleans up temp directories on capture failure", async () => {
+    const video = await mocks.open();
+    mocks.open.mockResolvedValue({ ...video, meta: { ...video.meta, width: 101, height: 75 } });
+    await expect(renderVideo(root, { ...options(), output: path.join(root, "out.gif") })).rejects.toThrow("image missing");
+    expect(mocks.spawn).not.toHaveBeenCalled();
+    expect(await readdir(path.join(root, ".smashcut"))).toEqual([]);
+    await expect(renderVideo(root, { ...options(), output: path.join(root, "out.webp") })).rejects.toThrow("image missing");
+    expect(await readdir(path.join(root, ".smashcut"))).toEqual([]);
   });
 });
