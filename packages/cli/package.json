@@ -1,6 +1,6 @@
 {
   "name": "smashcut",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Videos as TypeScript timelines: preview live and render frame-exact MP4s.",
   "keywords": [
     "video",
@@ -36,8 +36,8 @@
     "node": ">=26"
   },
   "dependencies": {
-    "@smashcut/core": "0.4.0",
-    "@smashcut/runtime": "0.4.0",
+    "@smashcut/core": "0.4.1",
+    "@smashcut/runtime": "0.4.1",
     "playwright": "^1.64.1",
     "tsx": "^4.23.16",
     "vite": "^8.4.5"
