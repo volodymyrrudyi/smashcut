@@ -287,8 +287,9 @@ integration("real browser and encoder regressions", () => {
     const webpBytes = await readFile(webpSingle);
     expect(webpBytes.toString("ascii", 0, 4)).toBe("RIFF");
     expect(webpBytes.toString("ascii", 8, 16)).toBe("WEBPVP8X");
-    // Animation bit (0x02) and Alpha bit (0x10) set in VP8X flags byte (offset 20).
-    expect(webpBytes[20] & 0x12).toBe(0x12);
+    // Animation bit (0x02) set in VP8X flags byte (offset 20); alpha is verified on the decoded pixels below
+    // (libwebp_anim may crop opaque sub-frames against a transparent ANIM canvas without setting VP8X alpha).
+    expect(webpBytes[20] & 0x02).toBe(0x02);
     expect(await readFile(webpParallel)).toEqual(webpBytes);
     // Decode animated WebP via Chromium's WebCodecs ImageDecoder on localhost (SecureContext), works across all FFmpeg versions.
     const { server, url } = await startServer(root, { mode: "render" });
